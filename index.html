@@ -2269,6 +2269,24 @@
 
         // 遊戲狀態
         let gameState = createInitialGameState();
+        let runGeneration = 0;
+        const runTimers = new Set();
+        function scheduleRun(callback, delay) {
+            const generation = runGeneration;
+            const id = setTimeout(() => {
+                runTimers.delete(id);
+                if (generation === runGeneration) callback();
+            }, delay);
+            runTimers.add(id);
+            return id;
+        }
+        function cancelRunTimers() {
+            runGeneration++;
+            for (const id of runTimers) clearTimeout(id);
+            runTimers.clear();
+            document.getElementById('bonusIndicator').style.display = 'none';
+            document.getElementById('powerUpNotification').style.display = 'none';
+        }
         let pendingPinSetup = null;
         let territorySetupPreviousMode = 'classic';
 
@@ -2408,6 +2426,7 @@
 
             const soundEnabled = gameState.soundEnabled;
             selectedMode = pendingPinSetup.mode;
+            cancelRunTimers();
             gameState = createInitialGameState(pendingPinSetup.mode, soundEnabled);
             gameState.playerPins = {
                 1: pendingPinSetup.pins[1],
@@ -2723,7 +2742,7 @@
             if (gameState.flippedCards.length === 3 ||
                 (gameState.flippedCards.length === 2 && remainingUnflipped === 0)) {
                 gameState.gameActive = false;
-                setTimeout(() => checkMatch(), 1200);
+                scheduleRun(() => checkMatch(), 1200);
             }
         }
 
@@ -2735,6 +2754,7 @@
             // index3 可能不存在（最後只剩2張牌的情況）
             const card3 = index3 !== undefined ? gameState.cards[index3] : null;
 
+            if (!card1 || !card2) return;
             if (card1.wordData.word === card2.wordData.word) {
                 // 配對 1 & 2
                 handleSuccessfulMatch(index1, index2);
@@ -2755,7 +2775,7 @@
             const resolvingPlayer = gameState.currentPlayer;
             const shouldReshuffle = gameState.pendingShufflePlayer === resolvingPlayer;
 
-            setTimeout(() => {
+            scheduleRun(() => {
                 gameState.flippedCards = [];
 
                 if (shouldReshuffle) {
@@ -2827,7 +2847,7 @@
             cardElement2.classList.add('matched');
 
             // 重新渲染以顯示配對玩家的顏色
-            setTimeout(() => {
+            scheduleRun(() => {
                 renderBoard();
             }, 500);
 
@@ -2840,7 +2860,7 @@
         // 處理失敗配對
         function handleFailedMatch(...indices) { // (使用 ...indices 接受任意數量)
             // 先讓 checkMatch 完成切換玩家，再翻回未配對牌，避免畫面停在舊玩家回合。
-            setTimeout(() => {
+            scheduleRun(() => {
                 indices.forEach(index => {
                     const cardEl = document.querySelector(`[data-index="${index}"]`);
                     if (cardEl) cardEl.classList.remove('flipped');
@@ -2857,7 +2877,7 @@
             const indicator = document.getElementById('bonusIndicator');
             indicator.textContent = text;
             indicator.style.display = 'block';
-            setTimeout(() => {
+            scheduleRun(() => {
                 indicator.style.display = 'none';
             }, 1500);
         }
@@ -2867,7 +2887,7 @@
             const notification = document.getElementById('powerUpNotification');
             notification.textContent = text;
             notification.style.display = 'block';
-            setTimeout(() => {
+            scheduleRun(() => {
                 notification.style.display = 'none';
             }, 2000);
         }
@@ -2900,8 +2920,14 @@
             }
         }
 
-        function setMode(mode) {
-            selectedMode = mode;
+        async function setMode(mode) {
+            if (mode === gameState.mode) return;
+            const generation = runGeneration;
+            const confirmed = await showConfirmDialog({
+                icon: '🎲', title: '切換遊戲模式',
+                message: '切換模式會清除目前這一局，確定要切換嗎？', okText: '切換模式'
+            });
+            if (!confirmed || generation !== runGeneration) return;
             startNewGame(mode);
         }
 
@@ -3271,7 +3297,7 @@
                 gameState.hintedCards = new Set(pair);
                 renderBoard();
                 showPowerUp(`提示：第 ${pair[0] + 1} 格和第 ${pair[1] + 1} 格可以湊成一組`);
-                hintClearTimeout = setTimeout(() => {
+                hintClearTimeout = scheduleRun(() => {
                     hintClearTimeout = null;
                     clearHintHighlights();
                     renderBoard();
@@ -3396,7 +3422,7 @@
             renderBoard();
 
             if (stolenType && stolenType !== 'attack') {
-                setTimeout(() => {
+                scheduleRun(() => {
                     awardPowerCard(stolenType, attacker, '攻下土地獲得');
                     updateUI();
                 }, 350);
@@ -3532,6 +3558,7 @@
             const existingPins = preservePins && gameState.pinLocked ? { ...gameState.playerPins } : null;
 
             clearHintHighlights();
+            cancelRunTimers();
             gameState = createInitialGameState(mode, soundEnabled);
             if (mode === 'territory' && existingPins) {
                 gameState.playerPins = existingPins;
