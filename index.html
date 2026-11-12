@@ -2846,9 +2846,14 @@
             cardElement1.classList.add('matched');
             cardElement2.classList.add('matched');
 
-            // 重新渲染以顯示配對玩家的顏色
+            // 只更新這一對的玩家顏色，保留其餘 58 張牌與翻牌動畫。
             scheduleRun(() => {
-                renderBoard();
+                [index1, index2].forEach(index => {
+                    const back = document.querySelector(`[data-index="${index}"] .card-back`);
+                    if (!back) return;
+                    back.classList.toggle('player1-matched', gameState.cards[index].matchedBy === 1);
+                    back.classList.toggle('player2-matched', gameState.cards[index].matchedBy === 2);
+                });
             }, 500);
 
             // updateUI(); // 移除 (移到 checkMatch)
@@ -2863,7 +2868,8 @@
             scheduleRun(() => {
                 indices.forEach(index => {
                     const cardEl = document.querySelector(`[data-index="${index}"]`);
-                    if (cardEl) cardEl.classList.remove('flipped');
+                    // 重組已在 500ms 開放下一回合；不要蓋回新玩家剛翻的同一格。
+                    if (cardEl && !gameState.flippedCards.includes(index)) cardEl.classList.remove('flipped');
                 });
             }, 650);
 
