@@ -1494,7 +1494,7 @@
             <div style="text-align: left; font-size: 1.1em; line-height: 1.6; margin-bottom: 30px;">
                 <p>👥 兩位玩家輪流翻牌</p>
                 <p>🎯 <strong>一次翻三張牌</strong>，試著找出其中的<strong>一對</strong></p>
-                <p>🔊 翻牌時會朗讀英文單字</p>
+                <p>🔊 每翻開一張牌，會依序播放該單字的 AI 語音。</p>
                 <p>🔄 <strong>無論是否配對成功，都會換邊</strong></p>
                 <br>
                 <p><strong>模式：</strong></p>
@@ -1527,7 +1527,7 @@
             <div class="trophy">📚</div>
             <div class="winner-announcement" style="font-size: 2.5em; margin-bottom: 14px;">題庫</div>
             <div class="word-bank-summary">
-                勾選一個或多個主題後，每局會從所選主題抽 30 組單字，再隨機分成 6 種功能卡，各 5 組。點下面任何單字都可以聽發音。
+                勾選一個或多個主題後，每局會從所選主題抽 30 組單字，再隨機分成 6 種功能卡，各 5 組。點選下方單字可試聽 AI 語音。
             </div>
             <div class="word-topic-choices" id="wordTopicChoices"></div>
             <div class="confirm-actions" style="margin-bottom: 20px;">
@@ -2269,6 +2269,9 @@
 
         // 遊戲狀態
         let gameState = createInitialGameState();
+        const wordAudioQueue = [];
+        let wordAudioPlayer = null;
+        let fallbackUtterance = null;
         let runGeneration = 0;
         const runTimers = new Set();
         function scheduleRun(callback, delay) {
@@ -2343,6 +2346,7 @@
         }
 
         function showPlayerPinSetup(mode = selectedMode) {
+            stopWordAudio();
             territorySetupPreviousMode = gameState.mode;
             selectedMode = mode;
             const modal = document.getElementById('playerPinModal');
@@ -2548,6 +2552,7 @@
 
         // 初始化遊戲
         function initGame() {
+            stopWordAudio();
             const roundWords = createRoundWords();
             assignRoundPowerTypes(roundWords);
 
@@ -3600,19 +3605,62 @@
         // 切換音效
         function toggleSound() {
             gameState.soundEnabled = !gameState.soundEnabled;
+            if (!gameState.soundEnabled) stopWordAudio();
             const soundToggle = document.getElementById('soundToggle');
             soundToggle.textContent = gameState.soundEnabled ? '🔊' : '🔇';
         }
 
-        // 文字轉語音
-        function speakWord(text) {
-            if ('speechSynthesis' in window && gameState.soundEnabled) {
-                // Safari 在 cancel() 後立刻 speak() 可能吞音，只在確實有語音時才取消
-                if (speechSynthesis.speaking || speechSynthesis.pending) {
-                    speechSynthesis.cancel();
-                }
+        function stopWordAudio() {
+            wordAudioQueue.length = 0;
+            if (wordAudioPlayer) {
+                wordAudioPlayer.onended = null;
+                wordAudioPlayer.onerror = null;
+                wordAudioPlayer.pause();
+                wordAudioPlayer = null;
+            }
+            if (fallbackUtterance) {
+                fallbackUtterance.onend = null;
+                fallbackUtterance.onerror = null;
+                fallbackUtterance = null;
+                window.speechSynthesis.cancel();
+            }
+        }
 
+        function speakWord(text, { preview = false } = {}) {
+            if (!gameState.soundEnabled) return;
+            if (preview) stopWordAudio();
+            wordAudioQueue.push(text);
+            if (wordAudioPlayer) return;
+            wordAudioPlayer = new Audio();
+            playNextWord();
+        }
+
+        function playNextWord() {
+            const text = wordAudioQueue.shift();
+            if (!text) {
+                stopWordAudio();
+                return;
+            }
+            const player = wordAudioPlayer;
+            const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+            let finished = false;
+            function finish() {
+                if (finished || player !== wordAudioPlayer) return;
+                finished = true;
+                fallbackUtterance = null;
+                playNextWord();
+            }
+            function useBrowserVoice() {
+                if (finished || player !== wordAudioPlayer || fallbackUtterance) return;
+                player.onended = null;
+                player.onerror = null;
+                if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+                    showPowerUp('無法播放「' + text + '」的發音');
+                    finish();
+                    return;
+                }
                 const utterance = new SpeechSynthesisUtterance(text);
+                fallbackUtterance = utterance;
                 utterance.lang = 'en-US';
                 utterance.rate = 0.9;
                 utterance.pitch = 1.1;
@@ -3621,9 +3669,21 @@
                 const englishVoice = voices.find(voice => voice.lang === 'en-US') ||
                     voices.find(voice => voice.lang && voice.lang.toLowerCase().startsWith('en'));
                 if (englishVoice) utterance.voice = englishVoice;
+                utterance.onend = finish;
+                utterance.onerror = () => {
+                    if (player !== wordAudioPlayer || finished) return;
+                    showPowerUp('無法播放「' + text + '」的發音');
+                    finish();
+                };
                 speechSynthesis.speak(utterance);
             }
+            player.onended = finish;
+            player.onerror = useBrowserVoice;
+            player.src = 'assets/word-audio/' + slug + '.mp3';
+            player.play().catch(useBrowserVoice);
         }
+
+        window.addEventListener('pagehide', stopWordAudio);
 
         // 顯示說明
         function showHelp() {
@@ -3671,7 +3731,7 @@
                 button.addEventListener('click', () => {
                     const topic = visibleTopics[Number(button.dataset.topicIndex)];
                     const item = topic && topic.words[Number(button.dataset.wordIndex)];
-                    if (item) speakWord(item.word);
+                    if (item) speakWord(item.word, { preview: true });
                 });
             });
         }
