@@ -149,13 +149,21 @@
         .bank-select {
             background: white;
             color: #333;
-            border: 2px solid transparent;
+            border: 1px solid #75758a;
             padding: 10px 14px;
-            font-size: 1em;
+            min-height: 44px;
+            font: inherit;
             border-radius: 18px;
             cursor: pointer;
-            font-weight: bold;
             box-shadow: 0 3px 8px rgba(0, 0, 0, 0.18);
+        }
+
+        .pronunciation-setting {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            color: #333;
+            font-weight: bold;
         }
 
         .word-topic-current {
@@ -221,6 +229,7 @@
             box-shadow: 0 2px 0 #c65f00, 0 4px 10px rgba(128, 59, 0, 0.28);
         }
 
+        .bank-select:focus-visible,
         .word-bank-trigger:focus-visible,
         .word-bank-card:focus-visible {
             outline: 4px solid #1d4ed8;
@@ -397,6 +406,7 @@
             position: absolute;
             width: 100%;
             height: 100%;
+            pointer-events: none;
             border-radius: 12px;
             display: flex;
             flex-direction: column;
@@ -407,6 +417,17 @@
             padding: 8px;
             overflow: hidden;
             /* 確保內容不溢出 */
+        }
+
+        .card-flip-button {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            background: transparent;
+            border: 0;
+            border-radius: 12px;
+            cursor: inherit;
         }
 
         .card-front {
@@ -978,6 +999,7 @@
             position: absolute;
             top: 12px;
             left: 12px;
+            z-index: 1;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -1453,6 +1475,13 @@
                 </button>
             </div>
             <div class="word-topic-current" id="currentTopicLabel">目前：原始預設</div>
+            <label class="pronunciation-setting">
+                發音模式
+                <select class="bank-select" data-pronunciation-mode>
+                    <option value="google">Google 發音（即時）</option>
+                    <option value="ai">AI 發音</option>
+                </select>
+            </label>
             <button class="control-btn" onclick="confirmNewGame()">🎲 新遊戲</button>
             <button class="control-btn" onclick="showHelp()">❓ 說明</button>
         </div>
@@ -1494,7 +1523,7 @@
             <div style="text-align: left; font-size: 1.1em; line-height: 1.6; margin-bottom: 30px;">
                 <p>👥 兩位玩家輪流翻牌</p>
                 <p>🎯 <strong>一次翻三張牌</strong>，試著找出其中的<strong>一對</strong></p>
-                <p>🔊 每翻開一張牌，會依序播放該單字的 AI 語音。</p>
+                <p>🔊 翻牌時會朗讀英文單字，可切換 Google 即時發音或預錄 AI 發音。</p>
                 <p>🔄 <strong>無論是否配對成功，都會換邊</strong></p>
                 <br>
                 <p><strong>模式：</strong></p>
@@ -1527,8 +1556,15 @@
             <div class="trophy">📚</div>
             <div class="winner-announcement" style="font-size: 2.5em; margin-bottom: 14px;">題庫</div>
             <div class="word-bank-summary">
-                勾選一個或多個主題後，每局會從所選主題抽 30 組單字，再隨機分成 6 種功能卡，各 5 組。點選下方單字可試聽 AI 語音。
+                勾選一個或多個主題後，每局會從所選主題抽 30 組單字，再隨機分成 6 種功能卡，各 5 組。點下面任何單字都可以聽發音。
             </div>
+            <label class="pronunciation-setting">
+                發音模式
+                <select class="bank-select" data-pronunciation-mode>
+                    <option value="google">Google 發音（即時）</option>
+                    <option value="ai">AI 發音</option>
+                </select>
+            </label>
             <div class="word-topic-choices" id="wordTopicChoices"></div>
             <div class="confirm-actions" style="margin-bottom: 20px;">
                 <button class="confirm-btn confirm-btn-ok" onclick="applySelectedWordTopics()">套用並重新開始</button>
@@ -2269,9 +2305,6 @@
 
         // 遊戲狀態
         let gameState = createInitialGameState();
-        const wordAudioQueue = [];
-        let wordAudioPlayer = null;
-        let fallbackUtterance = null;
         let runGeneration = 0;
         const runTimers = new Set();
         function scheduleRun(callback, delay) {
@@ -2703,6 +2736,7 @@
                         ${isBonus ? '<div style="margin-top: 5px; font-weight: bold; color: #4CAF50;">🎁 +5</div>' : ''}
                     </div>
                 </div>
+                <button class="card-flip-button" type="button" aria-label="第 ${index + 1} 張牌"></button>
             `;
 
             cardDiv.addEventListener('click', () => handleCardClick(index));
@@ -2734,10 +2768,7 @@
             card.seen = true;
             gameState.flippedCards.push(index);
 
-            // 播放發音
-            if (gameState.soundEnabled) {
-                speakWord(card.wordData.word);
-            }
+            speakWord(card.wordData.word);
 
             // 計算剩餘未配對牌數
             const unmatchedCount = gameState.cards.filter(c => c.matchedBy === null).length;
@@ -3605,85 +3636,171 @@
         // 切換音效
         function toggleSound() {
             gameState.soundEnabled = !gameState.soundEnabled;
-            if (!gameState.soundEnabled) stopWordAudio();
             const soundToggle = document.getElementById('soundToggle');
             soundToggle.textContent = gameState.soundEnabled ? '🔊' : '🔇';
+            if (!gameState.soundEnabled) stopWordAudio();
+        }
+
+        const pronunciationModeKey = 'memory-pronunciation-mode';
+        const pronunciationModeSelects = document.querySelectorAll('[data-pronunciation-mode]');
+        let pronunciationMode = 'google';
+        const wordSpeech = window.speechSynthesis;
+        const wordAudioQueue = [];
+        let activeWordAudio;
+        let wordAudioPlayer;
+        let recordingWatchdog;
+        let browserUtterance;
+        let wordVoice;
+        let speechWatchdog;
+
+        function setPronunciationMode(mode) {
+            if (mode === pronunciationMode) return;
+            stopWordAudio();
+            pronunciationMode = mode;
+            pronunciationModeSelects.forEach(select => { select.value = mode; });
+            try {
+                window.localStorage.setItem(pronunciationModeKey, mode);
+            } catch {
+                // 瀏覽器封鎖儲存時，這一頁仍可切換發音。
+            }
+        }
+
+        function initPronunciationMode() {
+            try {
+                if (window.localStorage.getItem(pronunciationModeKey) === 'ai') pronunciationMode = 'ai';
+            } catch {
+                // 無法讀取儲存時，使用預設發音。
+            }
+            pronunciationModeSelects.forEach(select => {
+                select.value = pronunciationMode;
+                select.addEventListener('change', () => setPronunciationMode(select.value));
+            });
+        }
+
+        function loadWordVoice() {
+            const englishVoices = wordSpeech.getVoices().filter(voice => /^en(?:[-_]|$)/i.test(voice.lang));
+            const usVoices = englishVoices.filter(voice => /^en[-_]US$/i.test(voice.lang));
+            wordVoice = usVoices.find(voice => /^Google\b/i.test(voice.name)) ||
+                usVoices.find(voice => voice.localService) || usVoices[0] || englishVoices[0];
+        }
+
+        function stopBrowserSpeech() {
+            clearTimeout(speechWatchdog);
+            if (!browserUtterance) return;
+            browserUtterance = null;
+            if (wordSpeech.speaking || wordSpeech.pending) wordSpeech.cancel();
         }
 
         function stopWordAudio() {
             wordAudioQueue.length = 0;
-            if (wordAudioPlayer) {
-                wordAudioPlayer.onended = null;
-                wordAudioPlayer.onerror = null;
-                wordAudioPlayer.pause();
-                wordAudioPlayer = null;
+            activeWordAudio = null;
+            stopRecordedWord();
+            stopBrowserSpeech();
+        }
+
+        function playBrowserWord(text, onFinished, onFailed) {
+            if (!wordSpeech || !window.SpeechSynthesisUtterance) {
+                onFailed();
+                return;
             }
-            if (fallbackUtterance) {
-                fallbackUtterance.onend = null;
-                fallbackUtterance.onerror = null;
-                fallbackUtterance = null;
-                window.speechSynthesis.cancel();
+            if (!wordVoice) loadWordVoice();
+
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'en-US';
+            utterance.rate = 0.9;
+            utterance.pitch = 1.1;
+            utterance.volume = 1;
+            if (wordVoice) utterance.voice = wordVoice;
+            let started = false;
+
+            function fail() {
+                if (browserUtterance !== utterance) return;
+                stopBrowserSpeech();
+                onFailed();
+            }
+
+            utterance.onstart = () => {
+                if (browserUtterance !== utterance) return;
+                started = true;
+                clearTimeout(speechWatchdog);
+                speechWatchdog = setTimeout(fail, 4500);
+            };
+            utterance.onend = () => {
+                if (browserUtterance !== utterance) return;
+                if (!started) {
+                    fail();
+                    return;
+                }
+                clearTimeout(speechWatchdog);
+                browserUtterance = null;
+                onFinished();
+            };
+            utterance.onerror = fail;
+            browserUtterance = utterance;
+            speechWatchdog = setTimeout(fail, 900);
+            if (wordSpeech.paused) wordSpeech.resume();
+            wordSpeech.speak(utterance);
+        }
+
+        function stopRecordedWord() {
+            clearTimeout(recordingWatchdog);
+            if (!wordAudioPlayer) return;
+            wordAudioPlayer.onended = null;
+            wordAudioPlayer.onerror = null;
+            wordAudioPlayer.pause();
+        }
+
+        function playRecordedWord(word, onFinished, onFailed) {
+            // 沿用同一個播放器，讓後續單字保有第一次點擊開始播放的授權。
+            const player = wordAudioPlayer ??= new Audio();
+            const slug = word.text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+            const end = () => finish(onFinished);
+            const fail = () => finish(onFailed);
+
+            function finish(next) {
+                if (word !== activeWordAudio || player.onended !== end) return;
+                stopRecordedWord();
+                next();
+            }
+
+            player.onended = end;
+            player.onerror = fail;
+            player.src = `assets/word-audio/${slug}.mp3`;
+            recordingWatchdog = setTimeout(fail, 5000);
+            player.play().catch(fail);
+        }
+
+        function playNextWordAudio() {
+            const word = wordAudioQueue.shift();
+            activeWordAudio = word;
+            if (!word) return;
+
+            function finish() {
+                if (word === activeWordAudio) playNextWordAudio();
+            }
+
+            function reportFailure() {
+                showPowerUp(`無法播放「${word.text}」的發音`);
+                finish();
+            }
+
+            if (pronunciationMode === 'google') {
+                playBrowserWord(word.text, finish, () => playRecordedWord(word, finish, reportFailure));
+            } else {
+                playRecordedWord(word, finish, () => playBrowserWord(word.text, finish, reportFailure));
             }
         }
 
         function speakWord(text, { preview = false } = {}) {
             if (!gameState.soundEnabled) return;
-            if (preview) stopWordAudio();
-            wordAudioQueue.push(text);
-            if (wordAudioPlayer) return;
-            wordAudioPlayer = new Audio();
-            playNextWord();
+            if (preview) {
+                if (pronunciationMode === 'ai') stopWordAudio();
+                else wordAudioQueue.length = 0;
+            }
+            // 閒置時在點擊中直接起播，連翻的單字排隊，避免取消到尚未起播的語音。
+            wordAudioQueue.push({ text });
+            if (!activeWordAudio) playNextWordAudio();
         }
-
-        function playNextWord() {
-            const text = wordAudioQueue.shift();
-            if (!text) {
-                stopWordAudio();
-                return;
-            }
-            const player = wordAudioPlayer;
-            const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-            let finished = false;
-            function finish() {
-                if (finished || player !== wordAudioPlayer) return;
-                finished = true;
-                fallbackUtterance = null;
-                playNextWord();
-            }
-            function useBrowserVoice() {
-                if (finished || player !== wordAudioPlayer || fallbackUtterance) return;
-                player.onended = null;
-                player.onerror = null;
-                if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
-                    showPowerUp('無法播放「' + text + '」的發音');
-                    finish();
-                    return;
-                }
-                const utterance = new SpeechSynthesisUtterance(text);
-                fallbackUtterance = utterance;
-                utterance.lang = 'en-US';
-                utterance.rate = 0.9;
-                utterance.pitch = 1.1;
-                utterance.volume = 1;
-                const voices = speechSynthesis.getVoices();
-                const englishVoice = voices.find(voice => voice.lang === 'en-US') ||
-                    voices.find(voice => voice.lang && voice.lang.toLowerCase().startsWith('en'));
-                if (englishVoice) utterance.voice = englishVoice;
-                utterance.onend = finish;
-                utterance.onerror = () => {
-                    if (player !== wordAudioPlayer || finished) return;
-                    showPowerUp('無法播放「' + text + '」的發音');
-                    finish();
-                };
-                speechSynthesis.speak(utterance);
-            }
-            player.onended = finish;
-            player.onerror = useBrowserVoice;
-            player.src = 'assets/word-audio/' + slug + '.mp3';
-            player.play().catch(useBrowserVoice);
-        }
-
-        window.addEventListener('pagehide', stopWordAudio);
 
         // 顯示說明
         function showHelp() {
@@ -3760,6 +3877,7 @@
 
         function closeWordBank() {
             document.getElementById('wordBankModal').style.display = 'none';
+            stopWordAudio();
         }
 
         async function applySelectedWordTopics() {
@@ -3805,6 +3923,16 @@
 
         // 初始化
         window.onload = function () {
+            initPronunciationMode();
+            if (wordSpeech) {
+                wordSpeech.addEventListener('voiceschanged', loadWordVoice);
+                loadWordVoice();
+            }
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden) stopWordAudio();
+            });
+            window.addEventListener('pagehide', stopWordAudio);
+
             renderWordTopicChoices();
             renderWordBank();
             startGame(selectedMode);
